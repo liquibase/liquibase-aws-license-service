@@ -292,17 +292,18 @@ jobs:
       # unnoticed for days. Post it to #team-techops instead.
       - name: Alert on merge wait timeout
         if: failure() && steps.wait_for_merge.outcome == 'failure'
-        uses: rtCamp/action-slack-notify@f43175ac92c1fb2e8f9cd89aa2984941ac0d30dc # v2.3.3
+        # Plain curl instead of a third-party action, so no external image ever sees this job's secrets.
+        run: |
+          jq -n --arg text "$SLACK_TEXT" '{
+            username: "liquibot",
+            icon_emoji: ":rotating_light:",
+            attachments: [{color: "danger", title: "AWS Marketplace bump did not merge", text: $text}]
+          }' | curl --fail --silent --show-error -X POST -H 'Content-Type: application/json' --data @- "$SLACK_WEBHOOK"
         env:
           SLACK_WEBHOOK: ${{ env.TEAM_TECHOPS_SLACK_WEBHOOK_URL }}
-          SLACK_USERNAME: liquibot
-          SLACK_COLOR: danger
-          SLACK_ICON_EMOJI: ":rotating_light:"
-          SLACK_TITLE: "AWS Marketplace bump did not merge"
-          SLACK_MESSAGE: |
+          SLACK_TEXT: |
             Auto-merge did not complete within 30 minutes for <${{ github.event.pull_request.html_url }}|PR #${{ github.event.pull_request.number }}> (liquibase-secure ${{ steps.extract_dockerfile_version.outputs.dockerfile_version }}). The marketplace deployment was not dispatched.
             Check the PR's required checks, including runs waiting for approval: <${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|sync run>
-          MSG_MINIMAL: true
 
       # Step 4: Trigger marketplace deployment for liquibase-secure updates
       - name: Trigger marketplace deployment validation
