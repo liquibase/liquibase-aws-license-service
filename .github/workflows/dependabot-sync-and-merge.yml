@@ -271,9 +271,9 @@ jobs:
             # A single API blip must not abort the release path; the timeout
             # below is the real backstop, so an unreadable answer is just
             # "not merged yet".
-            MERGED=$(gh pr view "$PR_URL" --json merged --jq '.merged' 2>/dev/null || echo "unknown")
+            STATE=$(gh pr view "$PR_URL" --json state --jq '.state' 2>/dev/null || echo "unknown")
 
-            if [ "$MERGED" = "true" ]; then
+            if [ "$STATE" = "MERGED" ]; then
               echo "✅ Bump merged."
               exit 0
             fi
