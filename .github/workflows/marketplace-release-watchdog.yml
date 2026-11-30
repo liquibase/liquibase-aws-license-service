@@ -359,6 +359,7 @@ jobs:
                 if $code == "SERVER_FAULT" then ". AWS-side fault, which AWS says to retry: resubmit the same change before anything else."
                 elif $code == "CANCELLED" then ". Cancelled before it applied: resubmit it unless the cancel was intended."
                 elif $type == "AddDeliveryOptions" and ($title | startswith("test-")) then ". The image was rejected: fix it and start a new dry run, which builds a new test- tag."
+                elif $type == "AddDeliveryOptions" and ($title | startswith("qa-")) then ". QA submission failed: start a new dry run with a fresh qa- tag."
                 elif $type == "AddDeliveryOptions" then ". A failed add creates no version: rerun deploy-extension-to-marketplace.yml with the same validated_version and tested_image_tag."
                 elif $type == "RestrictDeliveryOptions" then ". Rerun restrict-aws-mp-listing.sh for that tag."
                 else "" end;

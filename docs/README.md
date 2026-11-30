@@ -124,7 +124,8 @@ on a manual run to change it) after any change set on the listing ends `FAILED`
 or `CANCELLED`, such as a test image rejected by the AWS scan (`SCAN_ERROR`), and
 for as long as any change set stays in `PREPARING` or `APPLYING` for more than
 48 hours. The poller writes no row for those, so neither check above can see
-them. A failed restriction whose versions are already Restricted is a duplicate
+them. A failed restriction is the exception: its release row stays `completed`,
+so the stall check also flags it once `stall_hours` passes. A failed restriction whose versions are already Restricted is a duplicate
 and is skipped. The run log names the change set, version title, change type
 and error code. Any link in the error text is withheld because this repository
 is public; read it with
@@ -136,6 +137,7 @@ Recovery depends on the failure, and the log line says which applies:
 - `SERVER_FAULT` (any change type): AWS says the fault is on its side and to retry, so resubmit the same change before anything else.
 - `CANCELLED`: resubmit it unless the cancel was intended.
 - `AddDeliveryOptions` for a `test-*` title (a rejected test image): fix the image and start a new dry run, which builds a new `test-` tag.
+- `AddDeliveryOptions` for a `qa-*` title (a failed QA submission): start a new dry run with a fresh `qa-` tag. Do not use a `test-` tag, which starts the automated release.
 - `AddDeliveryOptions` for a release title such as `6.0.3`: a failed add creates no version, so rerun [`deploy-extension-to-marketplace.yml`](../.github/workflows/deploy-extension-to-marketplace.yml) with the same `validated_version` and `tested_image_tag`.
 - `RestrictDeliveryOptions` (a failed restriction): the log shows the version title and its current visibility; rerun [`restrict-aws-mp-listing.sh`](../.github/utils/restrict-aws-mp-listing.sh) for that tag.
 - Stuck in `PREPARING` or `APPLYING`: check the change set in the Marketplace Management Portal.
