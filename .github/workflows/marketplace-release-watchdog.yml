@@ -29,6 +29,10 @@ on:
         # threshold lets a stall sit undetected for up to five. The expected
         # end-to-end wait is about one hour, so two still leaves slack.
         default: '2'
+      failed_hours:
+        description: 'Hours a failed or cancelled change set keeps the watchdog red'
+        required: false
+        default: '72'
 
 permissions:
   contents: read
@@ -50,30 +54,36 @@ jobs:
       MP_TABLE_NAME: liquibase-secure-marketplace-changesets
       MP_PRODUCT_ID: prod-l2panlvbozc5e
       MP_STALL_HOURS: ${{ inputs.stall_hours || '2' }}
+      # A failed change set never changes again, so it is reported for 72h (long enough to outlast a weekend), not forever.
+      MP_FAILED_LOOKBACK_HOURS: ${{ inputs.failed_hours || '72' }}
+      MP_STUCK_HOURS: 48
     steps:
-      # MP_STALL_HOURS reaches both scan steps as arithmetic. A non-numeric value
+      # The hour inputs reach the scan steps as arithmetic. A non-numeric value
       # aborts the step under `set -e`, and a zero-padded one like "08" is read
       # as octal and fails outright, so it is normalised and bounded once here
       # rather than trusted twice below.
-      - name: Validate the stall threshold
+      - name: Validate the hour inputs
         run: |
           set -euo pipefail
 
-          if [[ ! "${MP_STALL_HOURS}" =~ ^[0-9]+$ ]]; then
-            echo "::error::stall_hours must be a whole number of hours, got '${MP_STALL_HOURS}'"
-            exit 1
-          fi
+          for NAME in MP_STALL_HOURS MP_FAILED_LOOKBACK_HOURS; do
+            VALUE="${!NAME}"
+            if [[ ! "${VALUE}" =~ ^[0-9]+$ ]]; then
+              echo "::error::${NAME} must be a whole number of hours, got '${VALUE}'"
+              exit 1
+            fi
 
-          # 10# forces base 10 so a leading zero is not read as octal.
-          HOURS=$((10#${MP_STALL_HOURS}))
+            # 10# forces base 10 so a leading zero is not read as octal.
+            HOURS=$((10#${VALUE}))
 
-          if [ "${HOURS}" -lt 1 ] || [ "${HOURS}" -gt 168 ]; then
-            echo "::error::stall_hours must be between 1 and 168, got '${MP_STALL_HOURS}'"
-            exit 1
-          fi
+            if [ "${HOURS}" -lt 1 ] || [ "${HOURS}" -gt 168 ]; then
+              echo "::error::${NAME} must be between 1 and 168, got '${VALUE}'"
+              exit 1
+            fi
 
-          echo "MP_STALL_HOURS=${HOURS}" >> "$GITHUB_ENV"
-          echo "Stall threshold: ${HOURS}h"
+            echo "${NAME}=${HOURS}" >> "$GITHUB_ENV"
+            echo "${NAME}: ${HOURS}h"
+          done
 
       - name: Get the Marketplace deploy role from vault
         uses: liquibase/build-logic/.github/actions/setup-aws-vault@2003fece51886ec69cda3df1cb4520b3ceeb2e0c # main
@@ -82,6 +92,7 @@ jobs:
           role-arn: ${{ secrets.VAULT_GROUPED_AWS_MP_GITHUB_OIDC_ROLE_ARN_AWS_LICENSE_SERVICE_ROLE_ARN }}
 
       - name: Configure AWS Credentials
+        id: aws-creds
         uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: ${{ env.AWS_MP_GITHUB_OIDC_ROLE_ARN_AWS_LICENSE_SERVICE }}
@@ -283,6 +294,121 @@ jobs:
 
           echo "ORPHANED=${ORPHANED}" >> "$GITHUB_ENV"
 
+      # A rejected submission has no DynamoDB row and no listed version, which is how test-6.0.2-170.1's SCAN_ERROR left this watchdog green.
+      # Runs even when an earlier scan step failed, so the summary never reports a false zero.
+      - name: Look for failed, cancelled or stuck change sets
+        if: ${{ !cancelled() && steps.aws-creds.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+
+          SINCE=$(date -u -d "-${MP_FAILED_LOOKBACK_HOURS} hours" +%Y-%m-%dT%H:%M:%SZ)
+          STUCK_BEFORE=$(date -u -d "-${MP_STUCK_HOURS} hours" +%Y-%m-%dT%H:%M:%SZ)
+
+          list_change_sets() {
+            aws marketplace-catalog list-change-sets \
+              --catalog AWSMarketplace \
+              --region "${AWS_REGION}" \
+              --filter-list "$1" \
+              --output json
+          }
+
+          list_change_sets "$(jq -cn --arg product "${MP_PRODUCT_ID}" --arg since "${SINCE}" '[
+            {Name: "EntityId", ValueList: [$product]},
+            {Name: "Status", ValueList: ["FAILED", "CANCELLED"]},
+            {Name: "AfterEndTime", ValueList: [$since]}
+          ]')" > failed.json
+
+          list_change_sets "$(jq -cn --arg product "${MP_PRODUCT_ID}" --arg before "${STUCK_BEFORE}" '[
+            {Name: "EntityId", ValueList: [$product]},
+            {Name: "Status", ValueList: ["PREPARING", "APPLYING"]},
+            {Name: "BeforeStartTime", ValueList: [$before]}
+          ]')" > stuck.json
+
+          # Exported before the describe loop so a describe error cannot hide the count from Report; corrected below once duplicates are skipped.
+          STUCK=$(jq '.ChangeSetSummaryList // [] | length' stuck.json)
+          FAILED=$(( $(jq '.ChangeSetSummaryList // [] | length' failed.json) + STUCK ))
+          echo "FAILED=${FAILED}" >> "$GITHUB_ENV"
+          : > failed.md
+
+          jq -r --arg hours "${MP_STUCK_HOURS}" '.ChangeSetSummaryList[]?
+            | "\(.ChangeSetId) \(.ChangeSetName // "") still \(.Status) since \(.StartTime), over \($hours)h: check it in the Marketplace Management Portal."' stuck.json > stuck.txt
+
+          # A restriction change set carries only delivery option IDs, so its title and current visibility come from the listing.
+          aws marketplace-catalog describe-entity \
+            --catalog AWSMarketplace \
+            --entity-id "${MP_PRODUCT_ID}" \
+            --region "${AWS_REGION}" \
+            --output json \
+            | jq '.Details | fromjson | [.Versions[] | .VersionTitle as $title
+                | .DeliveryOptions[]? | {key: .Id, value: {title: $title, visibility: .Visibility}}] | from_entries' > options.json
+
+          REPORTED=0
+          for CHANGESET in $(jq -r '.ChangeSetSummaryList[]?.ChangeSetId' failed.json); do
+            aws marketplace-catalog describe-change-set \
+              --catalog AWSMarketplace \
+              --change-set-id "${CHANGESET}" \
+              --region "${AWS_REGION}" \
+              --output json > "changeset-${CHANGESET}.json"
+
+            # URLs are withheld anywhere in the text because this repo is public and a SCAN_ERROR message is a signed report link.
+            # A failed restriction whose options are all Restricted now is a duplicate and is skipped.
+            jq -r --slurpfile options options.json '
+              def redact: gsub("https?://\\S+"; "<link withheld; run describe-change-set to read it>"; "i");
+              def shown: if . == "" then "" else ": \(redact | gsub("\\s+"; " "))" end;
+              def advice($type; $code; $title):
+                if $code == "SERVER_FAULT" then ". AWS-side fault, which AWS says to retry: resubmit the same change before anything else."
+                elif $code == "CANCELLED" then ". Cancelled before it applied: resubmit it unless the cancel was intended."
+                elif $type == "AddDeliveryOptions" and ($title | startswith("test-")) then ". The image was rejected: fix it and start a new dry run, which builds a new test- tag."
+                elif $type == "AddDeliveryOptions" and ($title | startswith("qa-")) then ". QA submission failed: start a new dry run with a fresh qa- tag."
+                elif $type == "AddDeliveryOptions" then ". A failed add creates no version: rerun deploy-extension-to-marketplace.yml with the same validated_version and tested_image_tag."
+                elif $type == "RestrictDeliveryOptions" then ". Rerun restrict-aws-mp-listing.sh for that tag."
+                else "" end;
+              $options[0] as $options
+              | . as $cs
+              | ($cs.FailureCode // $cs.Status) as $code
+              | [ (.ChangeSet // [])[]
+                  | (.DetailsDocument // ((.Details // "{}") | fromjson?) // {}) as $details
+                  | [($details.DeliveryOptionIds // [])[] | $options[.] // {}] as $current
+                  | { type: (.ChangeType // "unknown change"),
+                      errors: (.ErrorDetailList // []),
+                      title: ($details.Version.VersionTitle
+                              // ([$current[].title // empty] | unique | join(",") | select(. != ""))
+                              // "unknown version"),
+                      visibility: ([$current[].visibility // empty] | unique | join(",")),
+                      duplicate: (.ChangeType == "RestrictDeliveryOptions" and ($current | length) > 0
+                                  and ($current | all(.visibility == "Restricted"))) } ] as $all
+              | (if $all == [] then [{type: "unknown change", errors: [], title: "unknown version", visibility: "", duplicate: false}] else $all end) as $all
+              | ($all | map(select(.duplicate | not))) as $kept
+              | def head($c): "\($cs.ChangeSetId) \($c.title)\(if $c.visibility != "" then " (now \($c.visibility))" else "" end) \($c.type) \($cs.Status) at \($cs.EndTime)";
+                if $kept == [] then empty
+                elif ($kept | any(.errors != []))
+                then ($kept[] | . as $c | .errors[] | "\(head($c)): \(.ErrorCode // $code)\((.ErrorMessage // "") | shown)\(advice($c.type; $code; $c.title))")
+                else (($kept | map(select(.type == "AddDeliveryOptions")) + $kept)[0] as $c
+                      | "\(head($c)): \($code)\(($cs.FailureDescription // "") | shown)\(advice($c.type; $code; $c.title))")
+                end
+            ' "changeset-${CHANGESET}.json" > errors.txt
+
+            if [ -s errors.txt ]; then
+              REPORTED=$((REPORTED + 1))
+            else
+              echo "ℹ️  ${CHANGESET}: failed restriction of versions that are already Restricted (a duplicate), skipped."
+            fi
+            cat errors.txt >> lines.txt
+          done
+          cat stuck.txt >> lines.txt
+
+          while IFS= read -r LINE; do
+            echo "❌ ${LINE}"
+            echo "* ${LINE}" >> failed.md
+          done < lines.txt
+
+          FAILED=$((REPORTED + STUCK))
+          echo "FAILED=${FAILED}" >> "$GITHUB_ENV"
+
+          if [ "${FAILED}" -eq 0 ]; then
+            echo "✅ No change set failed or was cancelled in the last ${MP_FAILED_LOOKBACK_HOURS}h, and none is stuck over ${MP_STUCK_HOURS}h."
+          fi
+
       # always(), with defaults below: if a scan step fails before writing
       # GITHUB_ENV the summary should still say what was known, rather than the
       # watchdog going quiet at exactly the moment something is wrong.
@@ -294,13 +420,27 @@ jobs:
           AWAITING="${AWAITING:-0}"
           STALLED="${STALLED:-0}"
           ORPHANED="${ORPHANED:-0}"
+          # Unset means the change-set check never ran, which must not read as zero.
+          FAILED_SHOWN="${FAILED:-unknown}"
+          FAILED="${FAILED:-0}"
 
           {
             echo "## Marketplace release watchdog"
             echo ""
             echo "Awaiting release: ${AWAITING}. Stalled beyond ${MP_STALL_HOURS}h: ${STALLED}."
             echo "Published but never tracked by the poller: ${ORPHANED}."
+            echo "Change sets failed or cancelled in the last ${MP_FAILED_LOOKBACK_HOURS}h, or stuck over ${MP_STUCK_HOURS}h: ${FAILED_SHOWN}."
           } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "${FAILED}" -gt 0 ]; then
+            {
+              echo ""
+              echo "These change sets need attention (each line carries its recovery step):"
+              echo ""
+              cat failed.md 2>/dev/null || true
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::${FAILED} marketplace change set(s) failed, were cancelled or are stuck."
+          fi
 
           if [ "${ORPHANED}" -gt 0 ]; then
             {
@@ -329,11 +469,16 @@ jobs:
             echo "::error::${STALLED} marketplace release(s) stalled for more than ${MP_STALL_HOURS}h."
           fi
 
-          if [ "${STALLED}" -gt 0 ] || [ "${ORPHANED}" -gt 0 ]; then
+          if [ "${STALLED}" -gt 0 ] || [ "${ORPHANED}" -gt 0 ] || [ "${FAILED}" -gt 0 ]; then
             if [ "${ORPHANED}" -gt 0 ]; then
               echo "::error::${ORPHANED} published test version(s) were never picked up by the poller."
             fi
             exit 1
           fi
 
-          echo "✅ Everything waiting is still inside the expected window, and every recent test version is tracked."
+          if [ "${FAILED_SHOWN}" = "unknown" ]; then
+            echo "::error::The change-set check did not run."
+            exit 1
+          fi
+
+          echo "✅ Everything waiting is still inside the expected window, every recent test version is tracked, and no change set failed or is stuck."
