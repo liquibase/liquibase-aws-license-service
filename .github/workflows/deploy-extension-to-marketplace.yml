@@ -161,7 +161,7 @@ jobs:
           role-arn: ${{ secrets.VAULT_GROUPED_PRODUCT_ID_ROLE_ARN }}
 
       - name: Configure AWS Credentials
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: ${{ env.AWS_MP_GITHUB_OIDC_ROLE_ARN_AWS_LICENSE_SERVICE }}
           aws-region: us-east-1
@@ -176,8 +176,6 @@ jobs:
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.AWS_MP_REGISTRY }}
-          username: ${{ env.AWS_MP_ACCESS_KEY }}
-          password: ${{ env.AWS_MP_ACCESS_KEY_ID }}
 
       - name: Build and Push Docker Image
         env:
@@ -248,7 +246,7 @@ jobs:
               role-arn: ${{ secrets.VAULT_GROUPED_PRODUCT_ID_ROLE_ARN }}
 
           - name: Configure AWS Credentials
-            uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+            uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
             with:
               role-to-assume: ${{ env.AWS_MP_GITHUB_OIDC_ROLE_ARN_AWS_LICENSE_SERVICE }}
               aws-region: us-east-1
@@ -257,8 +255,6 @@ jobs:
             uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
             with:
               registry: ${{ env.AWS_MP_REGISTRY }}
-              username: ${{ env.AWS_MP_ACCESS_KEY }}
-              password: ${{ env.AWS_MP_ACCESS_KEY_ID }}
 
           - name: Get latest liquibase docker tag
             id: get_latest_tag
