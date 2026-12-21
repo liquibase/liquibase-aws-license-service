@@ -1,4 +1,4 @@
-FROM liquibase/liquibase-secure:6.0.3
+FROM liquibase/liquibase-secure:6.0.4
 
 # Marker which indicates this is a Liquibase docker container
 ENV DOCKER_AWS_LIQUIBASE=true
