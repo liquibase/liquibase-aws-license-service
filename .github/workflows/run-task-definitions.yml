@@ -158,7 +158,7 @@ jobs:
 
   restrict-marketplace-listing:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30 # covers the change set retries in start-change-set.sh
     needs: [run-core-tasks, cleanup-dynamodb-test-tables]
     # Only restrict/publish the listing when the TESTS passed. cleanup now runs on
     # failure too (always()), so its success alone must not gate publishing — the

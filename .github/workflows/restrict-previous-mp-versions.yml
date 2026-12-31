@@ -1,0 +1,55 @@
+name: Restrict Previous Marketplace Versions
+
+# Keeps only the newest Liquibase Secure release public on the AWS Marketplace listing (TECHOPS-501).
+# A new version turns public only after AWS review, so this polls the listing instead of running at submit time.
+# Restriction cannot be undone; existing subscribers keep access to restricted versions.
+
+on:
+  schedule:
+    # Daily, not more often: the listing takes one change set at a time, so each run can block a release step,
+    # and a restriction AWS rejects is resubmitted on every run. Dependabot bumps at 22:00 UTC, so releases are done by now.
+    - cron: '50 6 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Only print what would be restricted. Uncheck to restrict.'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: restrict-previous-mp-versions
+  cancel-in-progress: false
+
+jobs:
+  restrict:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      AWS_REGION: us-east-1
+      PRODUCT_ID: prod-l2panlvbozc5e
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Get the Marketplace deploy role from vault
+        uses: liquibase/build-logic/.github/actions/setup-aws-vault@2003fece51886ec69cda3df1cb4520b3ceeb2e0c # main
+        with:
+          group: aws-mp-github-oidc-role-arn-aws-license-service
+          role-arn: ${{ secrets.VAULT_GROUPED_AWS_MP_GITHUB_OIDC_ROLE_ARN_AWS_LICENSE_SERVICE_ROLE_ARN }}
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ env.AWS_MP_GITHUB_OIDC_ROLE_ARN_AWS_LICENSE_SERVICE }}
+          aws-region: us-east-1
+
+      - name: Restrict previous versions
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: ./.github/utils/restrict-previous-aws-mp-versions.sh

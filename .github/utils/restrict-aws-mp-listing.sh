@@ -96,7 +96,8 @@ CHANGE_SET_JSON=$(jq -n \
     } | tostring)
   }]')
 
-CHANGE_SET_RESPONSE=$(aws marketplace-catalog start-change-set \
+source "$(dirname "$0")/start-change-set.sh"
+CHANGE_SET_RESPONSE=$(start_change_set \
     --catalog "AWSMarketplace" \
     --region "${AWS_REGION}" \
     --change-set "$CHANGE_SET_JSON" \

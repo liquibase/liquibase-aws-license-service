@@ -361,6 +361,7 @@ jobs:
                 elif $type == "AddDeliveryOptions" and ($title | startswith("test-")) then ". The image was rejected: fix it and start a new dry run, which builds a new test- tag."
                 elif $type == "AddDeliveryOptions" and ($title | startswith("qa-")) then ". QA submission failed: start a new dry run with a fresh qa- tag."
                 elif $type == "AddDeliveryOptions" then ". A failed add creates no version: rerun deploy-extension-to-marketplace.yml with the same validated_version and tested_image_tag."
+                elif $type == "RestrictDeliveryOptions" and ($title | test("^[0-9]+[.][0-9]+[.][0-9]+(,[0-9]+[.][0-9]+[.][0-9]+)*$")) then ". restrict-previous-mp-versions.yml retries daily: if it fails again, read the error before anything else."
                 elif $type == "RestrictDeliveryOptions" then ". Rerun restrict-aws-mp-listing.sh for that tag."
                 else "" end;
               $options[0] as $options

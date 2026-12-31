@@ -469,6 +469,13 @@ def extract_version_title(detail_response):
     return None
 
 
+def release_key(title):
+    """Sortable form of an X.Y.Z release title, or None for any other title."""
+    if not re.fullmatch(r'\d+\.\d+\.\d+', title or ''):
+        return None
+    return tuple(int(part) for part in title.split('.'))
+
+
 def released_version(image_tag):
     """Strip the test prefix and the run suffix to get the version to release.
 
@@ -702,14 +709,32 @@ def confirm_dispatched_releases():
         )
     }
 
+    # restrict-previous-aws-mp-versions.sh can withdraw a release before this pass
+    # sees it Public. A Restricted release counts only when a newer one is Public.
+    restricted_titles = {
+        version.get('VersionTitle')
+        for version in versions
+        if version.get('Visibility') == 'Restricted'
+        or any(
+            option.get('Visibility') == 'Restricted'
+            for option in version.get('DeliveryOptions', [])
+        )
+    }
+    newest_public = max(filter(None, map(release_key, public_titles)), default=None)
+
     for item in dispatched:
         changeset_id = item['changeSetId']
         version = released_version(item['imageTag'])
+        key = release_key(version)
+        superseded = bool(
+            version in restricted_titles and key and newest_public and newest_public > key
+        )
 
-        if version in public_titles:
+        if version in public_titles or superseded:
             update_test_status(changeset_id, 'production_released')
             confirmed += 1
-            print(f"✅ Version {version} is public on the listing; marking released.")
+            state = 'superseded by a newer release' if superseded else 'public on the listing'
+            print(f"✅ Version {version} is {state}; marking released.")
         else:
             print(
                 f"⏳ Version {version} dispatched but not yet public on the listing. "
