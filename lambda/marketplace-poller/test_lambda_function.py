@@ -13,6 +13,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 
 import yaml
@@ -605,6 +606,20 @@ class ConfirmDispatchedReleaseTest(unittest.TestCase):
 
     @patch.object(lf, 'update_test_status')
     @patch.object(lf, 'get_tests_by_status')
+    def test_a_superseded_release_counts_as_released(self, by_status, update):
+        by_status.return_value = [{'changeSetId': 'cs1', 'imageTag': 'test-5.2.2-482.1'}]
+        listing = [
+            {'VersionTitle': '5.2.2', 'DeliveryOptions': [{'Visibility': 'Restricted'}]},
+            {'VersionTitle': '6.0.0', 'DeliveryOptions': [{'Visibility': 'Public'}]},
+        ]
+
+        with patch.object(lf, 'get_product_versions', return_value=listing):
+            self.assertEqual(lf.confirm_dispatched_releases(), 1)
+
+        update.assert_called_once_with('cs1', 'production_released')
+
+    @patch.object(lf, 'update_test_status')
+    @patch.object(lf, 'get_tests_by_status')
     def test_accepts_a_version_level_visibility(self, by_status, update):
         """Some entity shapes carry Visibility on the version, not the option."""
         by_status.return_value = [{'changeSetId': 'cs1', 'imageTag': 'test-5.2.2-482.1'}]
@@ -888,6 +903,130 @@ class ContractWithRepoTest(unittest.TestCase):
 
         self.assertEqual(sent.get('validated_version'), '5.2.2')
         self.assertNotIn('image_tag', sent)
+
+
+class RestrictPreviousVersionsTest(unittest.TestCase):
+    """A restriction cannot be undone, so the selection is run against a stubbed AWS CLI."""
+
+    SCRIPT = ContractWithRepoTest.repo_file('.github', 'utils', 'restrict-previous-aws-mp-versions.sh')
+
+    STUB = """#!/bin/bash
+case "$2" in
+  list-change-sets) echo "${STUB_IN_PROGRESS:-0}" ;;
+  describe-entity) cat "${STUB_DIR}/entity.json" ;;
+  start-change-set)
+    while [ "$1" != "--change-set" ]; do shift; done
+    printf '%s' "$2" > "${STUB_DIR}/submitted.json"
+    echo stub-change-set ;;
+  *) exit 1 ;;
+esac
+"""
+
+    @staticmethod
+    def version(title, *visibilities):
+        return {
+            'VersionTitle': title,
+            'DeliveryOptions': [{'Id': f'{title}#{i}', 'Visibility': v} for i, v in enumerate(visibilities)],
+        }
+
+    def run_script(self, versions, dry_run='false', in_progress='0'):
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, 'aws'), 'w') as handle:
+                handle.write(self.STUB)
+            os.chmod(os.path.join(tmp, 'aws'), 0o755)
+            with open(os.path.join(tmp, 'entity.json'), 'w') as handle:
+                json.dump({'Versions': versions}, handle)
+
+            env = {
+                **os.environ,
+                'PATH': tmp + os.pathsep + os.environ['PATH'],
+                'STUB_DIR': tmp,
+                'STUB_IN_PROGRESS': in_progress,
+                'PRODUCT_ID': 'prod-test',
+                'AWS_REGION': 'us-east-1',
+                'DRY_RUN': dry_run,
+            }
+            result = subprocess.run([self.SCRIPT], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+            submitted = os.path.join(tmp, 'submitted.json')
+            if not os.path.exists(submitted):
+                return None
+            with open(submitted) as handle:
+                change = json.load(handle)[0]
+            self.assertEqual(change['ChangeType'], lf.RESTRICTION_CHANGE_TYPE)
+            return json.loads(change['Details'])['DeliveryOptionIds']
+
+    def test_keeps_only_the_highest_version_public(self):
+        versions = [
+            self.version('6.0.10', 'Public'),
+            self.version('6.0.9', 'Public'),
+            self.version('4.31.0', 'Public'),
+            self.version('6.0.8', 'Restricted'),
+            self.version('5.2.2', 'Restricted', 'Public'),
+        ]
+        self.assertEqual(self.run_script(versions), ['4.31.0#0', '5.2.2#1', '6.0.9#0'])
+
+    def test_leaves_titles_that_are_not_releases_alone(self):
+        versions = [
+            self.version('6.0.1', 'Public'),
+            self.version('6.0.0', 'Public'),
+            self.version('test-6.0.2-170.1', 'Public'),
+            self.version('qa-6.0.2', 'Public'),
+            self.version('devopstest-5.2.2', 'Public'),
+        ]
+        self.assertEqual(self.run_script(versions), ['6.0.0#0'])
+
+    def test_never_restricts_the_only_public_release(self):
+        versions = [self.version('6.0.1', 'Restricted'), self.version('6.0.0', 'Public')]
+        self.assertIsNone(self.run_script(versions))
+
+    def test_submits_nothing_on_a_dry_run_or_during_another_change_set(self):
+        versions = [self.version('6.0.1', 'Public'), self.version('6.0.0', 'Public')]
+        self.assertIsNone(self.run_script(versions, dry_run='true'))
+        self.assertIsNone(self.run_script(versions, in_progress='1'))
+
+
+class StartChangeSetRetryTest(unittest.TestCase):
+    HELPER = ContractWithRepoTest.repo_file('.github', 'utils', 'start-change-set.sh')
+
+    STUB = """#!/bin/bash
+echo call >> "${STUB_DIR}/calls"
+if [ "$(wc -l < "${STUB_DIR}/calls")" -le "${STUB_FAILURES}" ]; then
+  echo "An error occurred (${STUB_ERROR}) when calling StartChangeSet" >&2
+  exit 254
+fi
+echo submitted
+"""
+
+    def submit(self, error, failures):
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, 'aws'), 'w') as handle:
+                handle.write(self.STUB)
+            os.chmod(os.path.join(tmp, 'aws'), 0o755)
+
+            env = {
+                **os.environ,
+                'PATH': tmp + os.pathsep + os.environ['PATH'],
+                'STUB_DIR': tmp,
+                'STUB_ERROR': error,
+                'STUB_FAILURES': str(failures),
+                'CHANGE_SET_ATTEMPTS': '3',
+                'CHANGE_SET_RETRY_SECONDS': '0',
+            }
+            script = f'set -e; source "{self.HELPER}"; out=$(start_change_set); echo "$out"'
+            result = subprocess.run(['bash', '-c', script], env=env, capture_output=True, text=True)
+            with open(os.path.join(tmp, 'calls')) as handle:
+                return result.returncode, result.stdout.strip(), len(handle.readlines())
+
+    def test_retries_while_the_listing_is_busy(self):
+        self.assertEqual(self.submit('ResourceInUseException', 2), (0, 'submitted', 3))
+
+    def test_gives_up_after_the_last_attempt(self):
+        self.assertEqual(self.submit('ResourceInUseException', 9), (1, '', 3))
+
+    def test_does_not_retry_another_error(self):
+        self.assertEqual(self.submit('AccessDeniedException', 9), (1, '', 1))
 
 
 if __name__ == '__main__':

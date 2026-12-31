@@ -36,7 +36,8 @@ DETAILS_JSON_STRING="$(echo "${DETAILS_JSON}" | jq 'tostring';)";
 echo "Submitting new version for verification";
 
 # Submit the new version for verification
-aws marketplace-catalog start-change-set \
+source "$(dirname "$0")/start-change-set.sh"
+start_change_set \
     --catalog "AWSMarketplace" \
     --region "${AWS_REGION}" \
     --change-set '[

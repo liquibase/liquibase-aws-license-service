@@ -19,6 +19,7 @@ flowchart TD
     H --> I[deploy-extension-to-marketplace.yml dry_run=false<br/>copies the tested image to tag X and submits it]
     I --> J{{AWS review, ~30-45 min}}
     J --> K[Poller Lambda<br/>confirms X is Public, testStatus=production_released]
+    J --> L[restrict-previous-mp-versions.yml, daily<br/>restricts every older release]
 ```
 
 Production publishes the image that passed the tests, copied by digest, and never
@@ -52,6 +53,7 @@ hours is stuck, and the watchdog will flag it.
 | [`auto-trigger-marketplace-deployment.yml`](../.github/workflows/auto-trigger-marketplace-deployment.yml) | Dispatch from the sync workflow, or a push to `main` changing `Dockerfile`/`pom.xml` | Detects the version change and dispatches a dry run with a `test-` tag |
 | [`deploy-extension-to-marketplace.yml`](../.github/workflows/deploy-extension-to-marketplace.yml) | Dispatch only | `dry_run=true`: builds, pushes and submits a `test-`/`qa-` image. `dry_run=false`: publishes `tested_image_tag` as the Dockerfile version (see below) |
 | [`run-task-definitions.yml`](../.github/workflows/run-task-definitions.yml) | Dispatch from the poller | Runs the ECS test tasks on `aws-mp-test-cluster`; on success restricts the test version and sets `testStatus=completed` |
+| [`restrict-previous-mp-versions.yml`](../.github/workflows/restrict-previous-mp-versions.yml) | Daily at 06:50 UTC, or by hand | Restricts every public release older than the newest public one (see below) |
 | [`deploy-marketplace-poller-lambda.yml`](../.github/workflows/deploy-marketplace-poller-lambda.yml) | PR or push to `main` touching `lambda/marketplace-poller/**` | Tests the poller, and on `main` deploys it to `PollMarketplaceChangeSetStatus` |
 | [`marketplace-release-watchdog.yml`](../.github/workflows/marketplace-release-watchdog.yml) | Every 2 hours | Fails when a release has been stuck in one state for more than `stall_hours` (default 2), or when a change set on the listing ended `FAILED` or `CANCELLED` in the last `failed_hours` (default 72), or has been in progress for over 48 hours |
 | [`sync-amazon-aws-version.yml`](../.github/workflows/sync-amazon-aws-version.yml) | Daily | Opens a PR when `amazon.aws.version` drifts from the AWS SDK in the current Secure release |
@@ -78,6 +80,19 @@ It then copies the tested image to the version tag with
 `skopeo copy --all --preserve-digests`, checks the digest, and submits it with
 [`submit-aws-mp-listing.sh`](../.github/utils/submit-aws-mp-listing.sh). It skips
 the submit when the version is already on the listing, so a re-run is safe.
+
+### 🔒 Only the latest version stays public
+
+[`restrict-previous-aws-mp-versions.sh`](../.github/utils/restrict-previous-aws-mp-versions.sh)
+keeps the highest public `X.Y.Z` version and restricts all lower ones. Existing
+subscribers keep access to restricted versions, but new customers no longer see
+them. A restriction cannot be undone.
+
+- It compares version numbers, not dates, so a patch for an older line (`5.2.3` after `6.0.0`) is restricted at the next daily run.
+- `test-`, `qa-` and hand-made titles are left alone.
+- It submits nothing while another change set is in progress on the listing; a dry run still previews.
+- A submit or test restriction that finds the listing busy retries for up to 20 minutes.
+- To preview, run the workflow by hand with `dry_run` checked (the default).
 
 ## 🔁 Poller Lambda
 
@@ -124,7 +139,7 @@ on a manual run to change it) after any change set on the listing ends `FAILED`
 or `CANCELLED`, such as a test image rejected by the AWS scan (`SCAN_ERROR`), and
 for as long as any change set stays in `PREPARING` or `APPLYING` for more than
 48 hours. The poller writes no row for those, so neither check above can see
-them. A failed restriction is the exception: its release row stays `completed`,
+them. A failed restriction of a test version is the exception: its release row stays `completed`,
 so the stall check also flags it once `stall_hours` passes. A failed restriction whose versions are already Restricted is a duplicate
 and is skipped. The run log names the change set, version title, change type
 and error code. Any link in the error text is withheld because this repository
@@ -139,7 +154,8 @@ Recovery depends on the failure, and the log line says which applies:
 - `AddDeliveryOptions` for a `test-*` title (a rejected test image): fix the image and start a new dry run, which builds a new `test-` tag.
 - `AddDeliveryOptions` for a `qa-*` title (a failed QA submission): start a new dry run with a fresh `qa-` tag. Do not use a `test-` tag, which starts the automated release.
 - `AddDeliveryOptions` for a release title such as `6.0.3`: a failed add creates no version, so rerun [`deploy-extension-to-marketplace.yml`](../.github/workflows/deploy-extension-to-marketplace.yml) with the same `validated_version` and `tested_image_tag`.
-- `RestrictDeliveryOptions` (a failed restriction): the log shows the version title and its current visibility; rerun [`restrict-aws-mp-listing.sh`](../.github/utils/restrict-aws-mp-listing.sh) for that tag.
+- `RestrictDeliveryOptions` for release titles: [`restrict-previous-mp-versions.yml`](../.github/workflows/restrict-previous-mp-versions.yml) retries daily. If it fails again, read the error before anything else.
+- `RestrictDeliveryOptions` for any other title, such as `test-*`: the log shows the version title and its current visibility; rerun [`restrict-aws-mp-listing.sh`](../.github/utils/restrict-aws-mp-listing.sh) for that tag.
 - Stuck in `PREPARING` or `APPLYING`: check the change set in the Marketplace Management Portal.
 
 ## 🔍 If a release does not appear
