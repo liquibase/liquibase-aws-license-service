@@ -977,6 +977,10 @@ esac
         ]
         self.assertEqual(self.run_script(versions), ['6.0.0#0'])
 
+    def test_tolerates_a_version_without_delivery_options(self):
+        versions = [{'VersionTitle': '5.0.0'}, self.version('6.0.1', 'Public'), self.version('6.0.0', 'Public')]
+        self.assertEqual(self.run_script(versions), ['6.0.0#0'])
+
     def test_never_restricts_the_only_public_release(self):
         versions = [self.version('6.0.1', 'Restricted'), self.version('6.0.0', 'Public')]
         self.assertIsNone(self.run_script(versions))

@@ -18,7 +18,7 @@ ENTITY=$(aws marketplace-catalog describe-entity \
 
 PUBLIC=$(jq -c '[.Versions[]
     | select(.VersionTitle | test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))
-    | {title: .VersionTitle, ids: [.DeliveryOptions[] | select(.Visibility == "Public") | .Id]}
+    | {title: .VersionTitle, ids: [(.DeliveryOptions // [])[] | select(.Visibility == "Public") | .Id]}
     | select(.ids != [])]
     | sort_by(.title | split(".") | map(tonumber))' <<< "${ENTITY}")
 
@@ -58,7 +58,9 @@ CHANGE_SET=$(jq -cn --arg product "${PRODUCT_ID}" --argjson ids "${IDS}" '[{
     Details: ({DeliveryOptionIds: $ids} | tostring)
 }]')
 
-CHANGE_SET_ID=$(aws marketplace-catalog start-change-set \
+# A release can start between the check above and this call.
+source "$(dirname "$0")/start-change-set.sh"
+CHANGE_SET_ID=$(start_change_set \
     --catalog AWSMarketplace \
     --region "${AWS_REGION}" \
     --change-set "${CHANGE_SET}" \

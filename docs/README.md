@@ -91,7 +91,7 @@ them. A restriction cannot be undone.
 - It compares version numbers, not dates, so a patch for an older line (`5.2.3` after `6.0.0`) is restricted at the next daily run.
 - `test-`, `qa-` and hand-made titles are left alone.
 - It submits nothing while another change set is in progress on the listing; a dry run still previews.
-- A submit or test restriction that finds the listing busy retries for up to 20 minutes.
+- A submission that finds the listing busy retries for up to 20 minutes.
 - To preview, run the workflow by hand with `dry_run` checked (the default).
 
 ## 🔁 Poller Lambda
